@@ -22,6 +22,7 @@
 
 #include "id.h"
 #include "internal.h"
+#include "internal/encoding.h"
 #include "internal/error.h"
 #include "internal/hash.h"
 #include "internal/numeric.h"
@@ -140,7 +141,7 @@ format_args_check(VALUE ary, int argc, const VALUE *argv)
     posarg = -2)
 
 #define GETNUM(n, val) \
-    (!(p = get_num(p, end, enc, &(n))) ? \
+    (!(p = get_num(p, end, fmt_enc, &(n))) ? \
      rb_raise(rb_eArgError, #val " too big") : (void)0)
 
 #define GETASTER(val) do { \
@@ -246,10 +247,20 @@ reassoc_enc_index(VALUE result, int encidx)
     return RSTRING_PTR(rb_enc_associate_index(result, encidx));
 }
 
+static bool
+mem_is_ascii_only(const char *p, const char *end)
+{
+    for (; p < end; p++) {
+        if ((unsigned char)*p >= 0x80) return false;
+    }
+    return true;
+}
+
 VALUE
 rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
 {
     enum {default_float_precision = 6};
+    rb_encoding *fmt_enc;
     rb_encoding *enc;
     const char *p, *end;
     char *buf;
@@ -292,13 +303,21 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
         } \
     } while (0)
 
+#define CHECK_ASCIICOMPAT() do { \
+        if (!rb_enc_asciicompat(enc)) { \
+            rb_raise(rb_eEncCompatError, "incompatible character encodings: %s and %s", \
+                     rb_enc_inspect_name(enc), rb_enc_inspect_name(fmt_enc)); \
+        } \
+    } while (0)
+
     const int argc0 = argc;
     const VALUE *argv0 = argv;
 
     ++argc;
     --argv;
     StringValue(fmt);
-    enc = rb_enc_get(fmt);
+    fmt_enc = rb_enc_get(fmt);
+    enc = fmt_enc;
     rb_must_asciicompat(fmt);
     orig = fmt;
     fmt = rb_str_tmp_frozen_acquire(fmt);
@@ -320,8 +339,26 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
         if (t + 1 == end) {
             rb_raise(rb_eArgError, "incomplete format specifier; use %%%% (double %%) instead");
         }
-        PUSH(p, t - p);
-        update_coderange(FALSE);
+        if (t > p) {
+            if (enc != fmt_enc) {
+                CHECK_ASCIICOMPAT();
+                if (!mem_is_ascii_only(p, t)) {
+                    rb_str_set_len(result, blen);
+                    update_coderange(TRUE);
+                    if (blen == 0 || ENC_CODERANGE(result) == ENC_CODERANGE_7BIT) {
+                        enc = fmt_enc;
+                        buf = reassoc_enc(result, enc);
+                    }
+                    else {
+                        rb_raise(rb_eEncCompatError,
+                                 "incompatible character encodings: %s and %s",
+                                 rb_enc_inspect_name(enc), rb_enc_inspect_name(fmt_enc));
+                    }
+                }
+            }
+            PUSH(p, t - p);
+            update_coderange(FALSE);
+        }
         if (t >= end) {
             /* end of fmt string */
             goto sprint_exit;
@@ -333,7 +370,7 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
       retry:
         switch (*p) {
           default:
-            if (rb_enc_isprint(*p, enc))
+            if (rb_enc_isprint(*p, fmt_enc))
                 rb_raise(rb_eArgError, "malformed format string - %%%c", *p);
             else
                 rb_raise(rb_eArgError, "malformed format string");
@@ -394,7 +431,7 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
                 int len;
 
                 for (; p < end && *p != term; ) {
-                    p += rb_enc_mbclen(p, end, enc);
+                    p += rb_enc_mbclen(p, end, fmt_enc);
                 }
                 if (p >= end) {
                     rb_raise(rb_eArgError, "malformed name - unmatched parenthesis");
@@ -402,32 +439,32 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
 #if SIZEOF_INT < SIZEOF_SIZE_T
                 if ((size_t)(p - start) >= INT_MAX) {
                     const int message_limit = 20;
-                    len = (int)(rb_enc_right_char_head(start, start + message_limit, p, enc) - start);
-                    rb_enc_raise(enc, rb_eArgError,
+                    len = (int)(rb_enc_right_char_head(start, start + message_limit, p, fmt_enc) - start);
+                    rb_enc_raise(fmt_enc, rb_eArgError,
                                  "too long name (%"PRIuSIZE" bytes) - %.*s...%c",
                                  (size_t)(p - start - 2), len, start, term);
                 }
 #endif
                 len = (int)(p - start + 1); /* including parenthesis */
                 if (sym != Qnil) {
-                    rb_enc_raise(enc, rb_eArgError, "named%.*s after <%"PRIsVALUE">",
+                    rb_enc_raise(fmt_enc, rb_eArgError, "named%.*s after <%"PRIsVALUE">",
                                  len, start, rb_sym2str(sym));
                 }
-                CHECKNAMEARG(start, len, enc);
+                CHECKNAMEARG(start, len, fmt_enc);
                 get_hash(&hash, argc, argv);
                 sym = rb_check_symbol_cstr(start + 1,
                                            len - 2 /* without parenthesis */,
-                                           enc);
+                                           fmt_enc);
                 if (!NIL_P(sym)) nextvalue = rb_hash_lookup2(hash, sym, Qundef);
                 if (UNDEF_P(nextvalue)) {
                     if (NIL_P(sym)) {
                         sym = rb_sym_intern(start + 1,
                                             len - 2 /* without parenthesis */,
-                                            enc);
+                                            fmt_enc);
                     }
                     nextvalue = rb_hash_default_value(hash, sym);
                     if (NIL_P(nextvalue)) {
-                        rb_key_err_raise(rb_enc_sprintf(enc, "key%.*s not found", len, start), hash, sym);
+                        rb_key_err_raise(rb_enc_sprintf(fmt_enc, "key%.*s not found", len, start), hash, sym);
                     }
                 }
                 if (term == '}') goto format_s;
@@ -472,6 +509,7 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
             if (flags != FNONE) {
                 rb_raise(rb_eArgError, "invalid format character - %%");
             }
+            CHECK_ASCIICOMPAT();
             PUSH("%", 1);
             break;
 
@@ -510,6 +548,7 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
                 }
                 else {
                     --width;
+                    if (width > 0) CHECK_ASCIICOMPAT();
                     CHECK_WIDTH(n, (width > 0 ? width : 0));
                     if (!(flags & FMINUS) && (width > 0)) FILL_(' ', width);
                     rb_enc_mbcput(c, &buf[blen], enc);
@@ -550,6 +589,7 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
                     }
                     /* need to adjust multi-byte string pos */
                     if ((flags&FWIDTH) && (width > slen)) {
+                        CHECK_ASCIICOMPAT();
                         width -= (int)slen;
                         CHECK_WIDTH(len, width);
                         if (!(flags&FMINUS)) {
@@ -583,6 +623,7 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
             {
                 volatile VALUE val = GETARG();
                 int valsign;
+                CHECK_ASCIICOMPAT();
                 char nbuf[BIT_DIGITS(SIZEOF_LONG*CHAR_BIT)+2], *s;
                 const char *prefix = 0;
                 int sign = 0, dots = 0;
@@ -827,6 +868,7 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
                 VALUE val = GETARG(), num, den;
                 int sign = (flags&FPLUS) ? 1 : 0, zero = 0;
                 rb_len_t len, fill;
+                CHECK_ASCIICOMPAT();
                 if (RB_INTEGER_TYPE_P(val)) {
                     den = INT2FIX(1);
                     num = val;
@@ -917,6 +959,7 @@ rb_str_format_ary(int argc, const VALUE *argv, VALUE fmt, VALUE ary)
             {
                 VALUE val = GETARG();
                 double fval;
+                CHECK_ASCIICOMPAT();
 
                 fval = RFLOAT_VALUE(rb_Float(val));
                 if (!isfinite(fval)) {

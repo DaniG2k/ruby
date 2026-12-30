@@ -619,6 +619,39 @@ class TestSprintf < Test::Unit::TestCase
     end
   end
 
+  def test_format_encoding_preserved_across_arguments
+    s16 = "a".encode("UTF-16LE")
+    assert_equal("ab".encode("UTF-16LE"), sprintf("%s%s", s16, "b".encode("UTF-16LE")))
+    assert_equal("ab".encode("UTF-16LE"), sprintf("%s%.1s", s16, "bc".encode("UTF-16LE")))
+    assert_equal("aA".encode("UTF-16LE"), sprintf("%s%c", s16, 65))
+    assert_equal(s16, sprintf("%.1s", s16))
+    assert_raise(Encoding::CompatibilityError) { sprintf("%5s", s16) }
+    assert_raise(Encoding::CompatibilityError) { sprintf("%-5s", s16) }
+    assert_raise(Encoding::CompatibilityError) { sprintf("%s%5c", s16, 65) }
+    assert_raise(Encoding::CompatibilityError) { sprintf("%s%d", s16, 123) }
+    assert_raise(Encoding::CompatibilityError) { sprintf("%s%f", s16, 1.5) }
+    assert_raise(Encoding::CompatibilityError) { sprintf("%s%g", s16, 1.5) }
+    assert_raise(Encoding::CompatibilityError) { sprintf("%s%%", s16) }
+    assert_raise(Encoding::CompatibilityError) { sprintf("%sx", s16) }
+
+    sjis = "\x82\xa0".force_encoding("Shift_JIS")
+    assert_equal("\x82\xa0!".force_encoding("Shift_JIS"), sprintf("%s!", sjis))
+    assert_raise(Encoding::CompatibilityError) { sprintf("%s\u3042", sjis) }
+    assert_raise(Encoding::CompatibilityError) { sprintf("%s\u3042", "\x82".force_encoding("Shift_JIS")) }
+    assert_raise(Encoding::CompatibilityError) { sprintf("%s\u3042", "a\x82".force_encoding("Shift_JIS")) }
+    assert_raise(Encoding::CompatibilityError) { sprintf("%s\u3042", "\xFF".b) }
+    assert_raise(Encoding::CompatibilityError) { sprintf("%s\xFF".b, "\u3042") }
+    assert_equal("abc\u3042", sprintf("%s\u3042", "abc".encode("Shift_JIS")))
+    assert_equal("a\u3042", sprintf("%.1s\u3042", "a\x82\xa0".force_encoding("Shift_JIS")))
+    assert_equal("\u3042", sprintf("%.0s\u3042", sjis))
+
+    # Format string parsing for named arguments must keep fmt's encoding.
+    assert_equal("\x82\xa0x".force_encoding("Shift_JIS"),
+                 sprintf("%<a1>s%<\u3042>s", a1: sjis, :"\u3042" => "x"))
+    assert_equal("ab".encode("UTF-16LE"),
+                 sprintf("%<a1>s%<\u3042>s", a1: s16, :"\u3042" => "b".encode("UTF-16LE")))
+  end
+
   def test_uminus_format_in_to_s
     assert_separately([], <<~'RUBY')
       body = "%s" + "a" * 100_000
