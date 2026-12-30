@@ -347,6 +347,15 @@ EOT
   def test_code_to_mbc
     assert_equal("a\0".force_encoding("utf-16le"), "a".ord.chr("utf-16le"))
     assert_equal("\0a".force_encoding("utf-16be"), "a".ord.chr("utf-16be"))
+    assert_equal("\xff\xdb\xff\xdf".force_encoding("utf-16le"), 0x10ffff.chr("utf-16le"))
+    assert_equal("\xdb\xff\xdf\xff".force_encoding("utf-16be"), 0x10ffff.chr("utf-16be"))
+
+    %w[utf-16be utf-16le].each do |enc|
+      [0x110000, 0x04010000, 0x0401f600, 0xfc10ffff, 0xffffffff].each do |cp|
+        assert_raise(RangeError, "0x#{cp.to_s(16)}.chr(#{enc})") { cp.chr(enc) }
+        assert_raise(RangeError, "''.encode(#{enc}) << 0x#{cp.to_s(16)}") { "".encode(enc) << cp }
+      end
+    end
   end
 
   def utf8_to_utf16(s, e)

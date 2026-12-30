@@ -115,18 +115,25 @@ utf16be_mbc_to_code(const UChar* p, const UChar* end ARG_UNUSED,
 
 static int
 utf16be_code_to_mbclen(OnigCodePoint code,
-		       OnigEncoding enc)
+		       OnigEncoding enc ARG_UNUSED)
 {
-  return (code > 0xffff ? 4 : 2);
+  if (code > 0xffff) {
+    if (code > 0x10ffff)
+      return ONIGERR_TOO_BIG_WIDE_CHAR_VALUE;
+    return 4;
+  }
+  return 2;
 }
 
 static int
 utf16be_code_to_mbc(OnigCodePoint code, UChar *buf,
-		    OnigEncoding enc)
+		    OnigEncoding enc ARG_UNUSED)
 {
   UChar* p = buf;
 
   if (code > 0xffff) {
+    if (code > 0x10ffff)
+      return ONIGERR_TOO_BIG_WIDE_CHAR_VALUE;
     unsigned int high = (code >> 10) + 0xD7C0;
     unsigned int low = (code & 0x3FF) + 0xDC00;
     *p++ = (high >> 8) & 0xFF;
